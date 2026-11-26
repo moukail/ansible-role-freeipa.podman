@@ -5,17 +5,37 @@
     name: podman
     state: present
 
+- name: Open freeipa port in firewall
+  become: true
+  ansible.posix.firewalld:
+    port: "{{ item }}"
+    permanent: true
+    state: enabled
+    immediate: true
+  loop:
+    - "80/tcp"
+    - "443/tcp"
+
+- name: Allow rootless Podman to bind HTTP/HTTPS ports
+  become: true
+  ansible.posix.sysctl:
+    name: net.ipv4.ip_unprivileged_port_start
+    value: "80"
+    state: present
+
 - name: Create freeipa base directory
   become: true
   ansible.builtin.file:
-    path: "{{ item }}"
+    path: "{{ item.path }}"
     state: directory
     owner: "{{ ansible_user }}"
     group: "{{ ansible_user }}"
-    mode: "0750"
+    mode: "{{ item.mode }}"
   loop:
-    - /opt/freeipa
-    - /opt/freeipa/data
+    - path: /opt/freeipa
+      mode: "0750"
+    - path: /opt/freeipa/data
+      mode: "0755"
 
 - name: Enable systemd lingering for the user
   become: true
@@ -38,6 +58,7 @@
     src: ipa-server-install-options.j2
     dest: /opt/freeipa/data/ipa-server-install-options
     mode: "0600"
+  no_log: true
 
 - name: Create Quadlet for freeipa container
   become: true
@@ -46,26 +67,49 @@
     name: "{{ freeipa_container_name }}"
     image: "{{ freeipa_image }}"
     state: quadlet
-    quadlet_filename: freeipa.container
+    quadlet_filename: freeipa
     quadlet_file_mode: '0640'
     hostname: "{{ freeipa_hostname }}"
-    read_only: true
+    tmpfs:
+      /run: ""
+      /tmp: ""
+    sysctl:
+      net.ipv6.conf.lo.disable_ipv6: "0"
     volumes:
       - /opt/freeipa/data:/data:Z
     env:
       IPA_SERVER_IP: no-update
     ports:
-      - 7053:53/tcp
-      - 7080:80/tcp
-      - 7443:443/tcp
-      - 7389:389/tcp
-      - 7636:636/tcp
+      - 53:53/tcp
+      - 53:53/udp
+      - 80:80/tcp
+      - 443:443/tcp
+      - 389:389/tcp
+      - 636:636/tcp
+      - 88:88/tcp
+      - 88:88/udp
+      - 464:464/tcp
+      - 464:464/udp
+    quadlet_options:
+      - "PodmanArgs=--systemd=always"
+      - |
+        [Unit]
+        Description=FreeIPA Server Container
+        After=network-online.target
+      - |
+        [Service]
+        Restart=on-failure
+        TimeoutStartSec=900
+      - |
+        [Install]
+        WantedBy=default.target
+  register: _freeipa_quadlet
 
 - name: Enable and start FreeIPA container via Quadlet
   become: true
   become_user: "{{ ansible_user }}"
   ansible.builtin.systemd:
     name: freeipa.service
-    state: started
+    state: "{{ _freeipa_quadlet.changed | ternary('restarted', 'started') }}"
     daemon_reload: true
     scope: user

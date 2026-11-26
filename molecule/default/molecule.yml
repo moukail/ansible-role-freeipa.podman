@@ -1,0 +1,34 @@
+---
+dependency:
+  name: galaxy
+
+driver:
+  name: vagrant
+  provider:
+    name: libvirt
+
+platforms:
+  - name: freeipa-almalinux9
+    box: almalinux/9
+    memory: 4096
+    cpus: 2
+    config_options:
+      synced_folder: false
+    provider_raw_config_args:
+      - "video_type = 'vga'"
+      - "video_vram = 1024"
+      - "driver = 'kvm'"
+
+provisioner:
+  name: ansible
+  env:
+    ANSIBLE_ROLES_PATH: "${MOLECULE_PROJECT_DIRECTORY}/.."
+  config_options:
+    defaults:
+      callbacks_enabled: profile_tasks
+  playbooks:
+    converge: converge.yml
+    verify: verify.yml
+
+verifier:
+  name: ansible

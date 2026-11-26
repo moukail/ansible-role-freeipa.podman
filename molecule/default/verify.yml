@@ -1,0 +1,125 @@
+---
+- name: Verify
+  hosts: all
+  become: true
+
+  tasks:
+    - name: Load freeipa role defaults
+      ansible.builtin.include_vars:
+        file: ../../defaults/main.yaml
+
+    - name: Verify podman is installed
+      ansible.builtin.command:
+        cmd: podman --version
+      changed_when: false
+
+    - name: Check FreeIPA data directory, options file, and Quadlet unit
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      register: _verify_freeipa_paths
+      loop:
+        - /opt/freeipa/data
+        - /opt/freeipa/data/ipa-server-install-options
+        - "/home/{{ ansible_user }}/.config/containers/systemd/freeipa.container"
+
+    - name: Assert FreeIPA files and Quadlet exist
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+        fail_msg: "Missing expected path: {{ item.item }}"
+      loop: "{{ _verify_freeipa_paths.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Check freeipa.service is active
+      become: true
+      become_user: "{{ ansible_user }}"
+      ansible.builtin.command:
+        cmd: systemctl --user is-active freeipa.service
+      register: _verify_service
+      changed_when: false
+      failed_when: false
+
+    - name: Collect freeipa.service logs when not active
+      become: true
+      ansible.builtin.shell: >-
+        su - {{ ansible_user }} -c 'XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user status freeipa.service --no-pager';
+        echo "=== JOURNAL ===";
+        journalctl _UID=$(id -u {{ ansible_user }}) --no-pager -n 80;
+        echo "=== DATA DIR ===";
+        ls -la /opt/freeipa/data;
+        echo "=== IPA INSTALL LOG ===";
+        tail -n 40 /opt/freeipa/data/var/log/ipaserver-install.log 2>/dev/null || true
+      register: _verify_service_logs
+      changed_when: false
+      failed_when: false
+      when: _verify_service.stdout | trim != 'active'
+
+    - name: Show freeipa.service logs on failure
+      ansible.builtin.debug:
+        var: _verify_service_logs.stdout_lines
+      when: _verify_service.stdout | trim != 'active'
+
+    - name: Assert freeipa.service is active
+      ansible.builtin.assert:
+        that:
+          - _verify_service.stdout | trim == 'active'
+        fail_msg: "Expected freeipa.service to be active, got: {{ _verify_service.stdout }}"
+
+    - name: Wait for FreeIPA container initialization and ipactl status to report RUNNING
+      become: true
+      become_user: "{{ ansible_user }}"
+      ansible.builtin.command:
+        cmd: "podman exec {{ freeipa_container_name }} ipactl status"
+      register: _verify_ipactl
+      until: >-
+        _verify_ipactl.rc == 0 and
+        'Directory Service: RUNNING' in _verify_ipactl.stdout and
+        'krb5kdc Service: RUNNING' in _verify_ipactl.stdout and
+        'httpd Service: RUNNING' in _verify_ipactl.stdout
+      retries: 60
+      delay: 15
+      changed_when: false
+
+    - name: Display ipactl status
+      ansible.builtin.debug:
+        var: _verify_ipactl.stdout_lines
+
+    - name: Verify FreeIPA published ports are listening
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: "{{ item }}"
+        timeout: 15
+      loop:
+        - 80
+        - 443
+        - 7389
+        - 7636
+
+    - name: Verify FreeIPA HTTPS Web UI responds
+      ansible.builtin.uri:
+        url: https://127.0.0.1:443/ipa/ui/
+        headers:
+          Host: "{{ freeipa_hostname }}"
+        follow_redirects: none
+        validate_certs: false
+        status_code: [200]
+
+    - name: Verify Kerberos authentication and IPA API inside container
+      become: true
+      become_user: "{{ ansible_user }}"
+      ansible.builtin.shell: >-
+        podman exec -i {{ freeipa_container_name }}
+        sh -c 'kinit admin && ipa user-find --login=admin'
+      args:
+        stdin: "{{ freeipa_admin_password }}\n"
+      register: _verify_ipa_api
+      changed_when: false
+      no_log: true
+
+    - name: Assert IPA API returned admin user
+      ansible.builtin.assert:
+        that:
+          - _verify_ipa_api.rc == 0
+          - "'User login: admin' in _verify_ipa_api.stdout"
+        success_msg: "FreeIPA server is running and verified (ipactl, ports, HTTPS UI, Kerberos, IPA API)."

@@ -1,0 +1,12 @@
+---
+freeipa_image: docker.io/freeipa/freeipa-server:almalinux-10
+freeipa_container_name: FreeIPA-Server
+
+freeipa_realm: MOUKAIL.NL
+freeipa_ip: 192.168.56.30
+freeipa_hostname: ipa.moukail.nl
+freeipa_domain: moukail.nl
+
+freeipa_admin_password: pass_1234
+freeipa_dm_password: pass_1234
+
