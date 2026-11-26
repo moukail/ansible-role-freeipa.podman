@@ -1,0 +1,71 @@
+---
+- name: Ensure Podman is installed
+  become: true
+  ansible.builtin.package:
+    name: podman
+    state: present
+
+- name: Create freeipa base directory
+  become: true
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ ansible_user }}"
+    group: "{{ ansible_user }}"
+    mode: "0750"
+  loop:
+    - /opt/freeipa
+    - /opt/freeipa/data
+
+- name: Enable systemd lingering for the user
+  become: true
+  ansible.builtin.command:
+    cmd: "loginctl enable-linger {{ ansible_user }}"
+    creates: "/var/lib/systemd/linger/{{ ansible_user }}"
+
+- name: Create Podman Quadlet directory
+  become: true
+  become_user: "{{ ansible_user }}"
+  ansible.builtin.file:
+    path: ~/.config/containers/systemd/
+    state: directory
+    mode: "0755"
+
+- name: Copy options
+  become: true
+  become_user: "{{ ansible_user }}"
+  ansible.builtin.template:
+    src: ipa-server-install-options.j2
+    dest: /opt/freeipa/data/ipa-server-install-options
+    mode: "0600"
+
+- name: Create Quadlet for freeipa container
+  become: true
+  become_user: "{{ ansible_user }}"
+  containers.podman.podman_container:
+    name: "{{ freeipa_container_name }}"
+    image: "{{ freeipa_image }}"
+    state: quadlet
+    quadlet_filename: freeipa.container
+    quadlet_file_mode: '0640'
+    hostname: "{{ freeipa_hostname }}"
+    read_only: true
+    volumes:
+      - /opt/freeipa/data:/data:Z
+    env:
+      IPA_SERVER_IP: no-update
+    ports:
+      - 7053:53/tcp
+      - 7080:80/tcp
+      - 7443:443/tcp
+      - 7389:389/tcp
+      - 7636:636/tcp
+
+- name: Enable and start FreeIPA container via Quadlet
+  become: true
+  become_user: "{{ ansible_user }}"
+  ansible.builtin.systemd:
+    name: freeipa.service
+    state: started
+    daemon_reload: true
+    scope: user
